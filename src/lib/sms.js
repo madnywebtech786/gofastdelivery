@@ -75,7 +75,18 @@ export async function sendBookingConfirmedSms({ booking, trackingUrl, isGuest = 
   try {
     return await sendSms({ to, body })
   } catch (err) {
-    console.error('[sms] booking confirmed:', err?.message ?? err)
+    // err?.message alone was just axios's generic "timeout of 30000ms
+    // exceeded" string — on repeated prod occurrences there was no way to
+    // tell a genuinely slow Twilio response apart from a serverless-specific
+    // cause (e.g. a frozen-then-resumed Lambda reusing the Twilio SDK's
+    // keep-alive socket after the underlying TCP connection has gone dead).
+    // code/name/cause are what actually distinguish those.
+    console.error('[sms] booking confirmed:', {
+      message: err?.message,
+      code:    err?.code,
+      name:    err?.name,
+      cause:   err?.cause?.message ?? err?.cause,
+    })
     return { sent: false, reason: 'send-error' }
   }
 }
