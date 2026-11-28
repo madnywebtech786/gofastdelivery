@@ -16,7 +16,15 @@ if (!process.env[uriEnvVar]) {
 const uri = process.env[uriEnvVar]
 const options = {
   maxPoolSize: 10,
-  serverSelectionTimeoutMS: 5000,
+  // 5000 was too tight for a cold serverless instance's first connection: a
+  // brand-new MongoClient has to complete TLS + discovery against all three
+  // Atlas seed hosts from scratch, and confirmed production errors showed
+  // commonWireVersion: 0 / maxElectionId: null at the 5s mark — i.e. zero
+  // servers had responded yet, not an unhealthy replica set (ruled out via
+  // Atlas's own connection/opcounter metrics and activity log for the same
+  // window). 15000 gives a cold cross-region handshake realistic headroom
+  // while still failing well within a request's overall time budget.
+  serverSelectionTimeoutMS: 15000,
   socketTimeoutMS: 45000,
 }
 

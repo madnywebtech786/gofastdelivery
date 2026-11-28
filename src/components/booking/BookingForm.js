@@ -152,6 +152,7 @@ export default function BookingForm({ apiPath = '/api/bookings', onSuccess, init
     address:      initialDropoffStop?.address      ?? '',
     buzzCode:     initialDropoffStop?.buzzCode     ?? '',
     contactPhone: initialDropoffStop?.contactPhone ?? '',
+    notes:        initialDropoffStop?.notes        ?? '',
   })
   // Tracks whether the Address field currently holds an address auto-filled
   // from a "Set Pickup"/"Set Drop-off" click (safe to overwrite on the NEXT
@@ -511,6 +512,7 @@ export default function BookingForm({ apiPath = '/api/bookings', onSuccess, init
             contactName: dropoff.contactName,
             buzzCode: dropoff.buzzCode,
             contactPhone: dropoff.contactPhone,
+            notes: dropoff.notes,
           },
         ],
         packageDetails: {
@@ -552,7 +554,7 @@ export default function BookingForm({ apiPath = '/api/bookings', onSuccess, init
       mapRef.current?.clearAll()
       setStops([])
       setPickup({ contactName: '', companyName: '', address: '', buzzCode: '', pickupTime: '', contactPhone: '', notes: '' })
-      setDropoff({ contactName: '', address: '', buzzCode: '', contactPhone: '' })
+      setDropoff({ contactName: '', address: '', buzzCode: '', contactPhone: '', notes: '' })
       dropoffAddressIsAutoFilledRef.current = true
       pickupAddressIsAutoFilledRef.current = true
       setPackages([emptyPackage()])
@@ -776,6 +778,12 @@ export default function BookingForm({ apiPath = '/api/bookings', onSuccess, init
         </div>
         <Field label="Receiver Email">
           <input type="email" value={receiverEmail} onChange={(e) => setReceiverEmail(e.target.value)} className={inputCls} placeholder="receiver@example.com" />
+        </Field>
+        <Field label="Description / Notes">
+          <textarea value={dropoff.notes} onChange={(e) => setDropoff((p) => ({ ...p, notes: e.target.value }))} className={inputCls} rows={3} maxLength={NOTES_MAX_CHARS} placeholder="Gate code, leave at front desk, etc." />
+          <p className="mt-1 text-right text-xs text-muted">
+            {dropoff.notes.length} / {NOTES_MAX_CHARS}
+          </p>
         </Field>
       </div>
 
