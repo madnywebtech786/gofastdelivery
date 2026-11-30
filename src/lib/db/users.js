@@ -129,6 +129,39 @@ export async function findAccountsByIds(customerIds) {
   }]))
 }
 
+/**
+ * Reverse of findAccountsByIds: resolve a typed search string to the
+ * customerIds of every account whose accountNumber contains it (substring,
+ * case-insensitive — same match style as every other field the admin
+ * bookings search already matches on). Used to let the admin search bookings
+ * by account number (e.g. "GFD-0003"), which isn't a field on the bookings
+ * collection itself — bookings only store customerId, see attachCustomerAccounts.
+ *
+ * Returns [] (not every customer) when `search` doesn't look like it could be
+ * part of an account number at all, so a plain name/address search doesn't
+ * pay for a users-collection round trip on every keystroke.
+ */
+export async function findCustomerIdsByAccountNumber(search) {
+  const trimmed = search?.trim()
+  if (!trimmed || !ACCOUNT_SEARCH_RE.test(trimmed)) return []
+
+  const db = await getDb()
+  const users = await db.collection('users')
+    .find(
+      { role: 'customer', accountNumber: { $regex: escapeRegex(trimmed), $options: 'i' } },
+      { projection: { _id: 1 } }
+    )
+    .toArray()
+  return users.map((u) => u._id)
+}
+
+// Loose enough to match a partial/in-progress account number the admin is
+// still typing ("G", "GFD", "GFD-3", "3"), unlike ACCOUNT_RE above which only
+// validates a COMPLETE number — this just needs to rule out strings that
+// obviously can't be part of one (an email, a street address) so a plain
+// text search doesn't trigger a wasted lookup.
+const ACCOUNT_SEARCH_RE = /^[a-z0-9-]+$/i
+
 // Non-terminal booking statuses — a customer with any booking in one of
 // these is currently "in the system" (waiting on or being handled by a
 // driver), so deleting them would either yank a booking out from under an

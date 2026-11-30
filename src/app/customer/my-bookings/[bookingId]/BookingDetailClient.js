@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useRef } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import Badge from '@/components/ui/Badge'
@@ -41,6 +41,20 @@ export default function BookingDetailClient({ booking: initial, origin }) {
   const router = useRouter()
   const toast  = useToast()
   const [booking, setBooking]       = useState(initial)
+  // With cacheComponents enabled, Next.js keeps this page's component instance
+  // alive (hidden, not unmounted) while the customer is away editing it —
+  // useState only reads `initial` on first mount, so without this the view
+  // (and the label print modal below, which reads straight off `booking`)
+  // would keep showing pre-edit buzzCode/jobId/etc. after the edit redirects
+  // back here. Re-sync whenever the server hands us a row that's actually
+  // newer, keyed on updatedAt rather than reference equality since `initial`
+  // is a fresh JSON.parse(JSON.stringify(...)) object every render regardless
+  // of whether the underlying document changed.
+  const lastSyncedUpdatedAt = useRef(initial.updatedAt)
+  if (initial.updatedAt !== lastSyncedUpdatedAt.current) {
+    lastSyncedUpdatedAt.current = initial.updatedAt
+    setBooking(initial)
+  }
   const [cancelling, setCancelling] = useState(false)
   const [showConfirm, setShowConfirm] = useState(false)
   const [copied, setCopied]         = useState(false)

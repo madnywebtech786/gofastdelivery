@@ -3,7 +3,7 @@ import { nanoid } from 'nanoid'
 import { getDb } from './client.js'
 import { MAX_PHOTOS_PER_STOP } from '../s3.js'
 import { calgaryStartOfToday, calgaryStartOfDay, calgaryEndOfDay, calgaryDateKey, CALGARY_TZ } from '../dateFormat.js'
-import { findAccountsByIds } from './users.js'
+import { findAccountsByIds, findCustomerIdsByAccountNumber } from './users.js'
 
 const MAX_PACKAGES = 20
 
@@ -192,7 +192,7 @@ function escapeRegex(str) {
  * delivered would otherwise silently vanish from that day's filtered view
  * despite genuinely having been delivered on it.
  */
-function buildAdminFilter({ status, hasDriver, driverId, priceMin, priceMax, sinceDate, untilDate, dateField = 'createdAt', pickupDate, search, excludeHiddenFromHistory }) {
+function buildAdminFilter({ status, hasDriver, driverId, priceMin, priceMax, sinceDate, untilDate, dateField = 'createdAt', pickupDate, search, matchingCustomerIds, excludeHiddenFromHistory }) {
   const filter = Array.isArray(status)
     ? (status.length > 0 ? { status: { $in: status } } : {})
     : (status ? { status } : {})
@@ -232,6 +232,14 @@ function buildAdminFilter({ status, hasDriver, driverId, priceMin, priceMax, sin
       { 'stops.address':      re },
       { jobId:                re },
     ]
+    // Account number (e.g. "GFD-0003") isn't a field on bookings at all —
+    // it lives on the customer's own user doc (see attachCustomerAccounts).
+    // Resolved to customerIds by the caller (findAllBookings/countAllBookings)
+    // before this filter is built, since that resolution needs its own query
+    // against the users collection.
+    if (matchingCustomerIds?.length > 0) {
+      filter.$or.push({ customerId: { $in: matchingCustomerIds } })
+    }
   }
   return filter
 }
@@ -250,6 +258,7 @@ function buildAdminQuery(params) {
     $or: combine.map((sub) => buildAdminFilter({
       ...sub,
       search: flat.search,
+      matchingCustomerIds: flat.matchingCustomerIds,
       excludeHiddenFromHistory: flat.excludeHiddenFromHistory,
       driverId: flat.driverId,
       priceMin: flat.priceMin,
@@ -258,11 +267,22 @@ function buildAdminQuery(params) {
   }
 }
 
+// Shared by findAllBookings/countAllBookings so both ever see the exact same
+// account-number matches for identical `search` text — resolving it twice
+// independently risks two different customer lists if a signup lands between
+// the two calls (they currently always run back-to-back via Promise.all on
+// the History page, but this keeps that invariant from being implicit).
+async function resolveSearchCustomerIds(search) {
+  if (!search) return undefined
+  return findCustomerIdsByAccountNumber(search)
+}
+
 export async function findAllBookings({ status, hasDriver, driverId, priceMin, priceMax, sinceDate, untilDate, dateField, pickupDate, search, combine, excludeHiddenFromHistory, limit = 50, skip = 0 } = {}) {
   const db = await getDb()
+  const matchingCustomerIds = await resolveSearchCustomerIds(search)
   return db
     .collection('bookings')
-    .find(buildAdminQuery({ status, hasDriver, driverId, priceMin, priceMax, sinceDate, untilDate, dateField, pickupDate, search, combine, excludeHiddenFromHistory }))
+    .find(buildAdminQuery({ status, hasDriver, driverId, priceMin, priceMax, sinceDate, untilDate, dateField, pickupDate, search, matchingCustomerIds, combine, excludeHiddenFromHistory }))
     .sort({ createdAt: -1 })
     .skip(skip)
     .limit(limit)
@@ -271,8 +291,9 @@ export async function findAllBookings({ status, hasDriver, driverId, priceMin, p
 
 export async function countAllBookings({ status, hasDriver, driverId, priceMin, priceMax, sinceDate, untilDate, dateField, pickupDate, search, combine, excludeHiddenFromHistory } = {}) {
   const db = await getDb()
+  const matchingCustomerIds = await resolveSearchCustomerIds(search)
   return db.collection('bookings').countDocuments(
-    buildAdminQuery({ status, hasDriver, driverId, priceMin, priceMax, sinceDate, untilDate, dateField, pickupDate, search, combine, excludeHiddenFromHistory })
+    buildAdminQuery({ status, hasDriver, driverId, priceMin, priceMax, sinceDate, untilDate, dateField, pickupDate, search, matchingCustomerIds, combine, excludeHiddenFromHistory })
   )
 }
 

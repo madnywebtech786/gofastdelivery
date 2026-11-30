@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useRef, useEffect, useTransition, useCallback } from 'react'
+import { useState, useEffect, useTransition, useCallback } from 'react'
 import { useRouter, usePathname, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import Badge from '@/components/ui/Badge'
@@ -127,16 +127,25 @@ export default function AdminHistoryClient({
   // booking, then going back always dropped the admin back to page 1.
   const currentListUrl = `${pathname}${searchParams.toString() ? `?${searchParams.toString()}` : ''}`
 
+  // Every filter is a DRAFT the admin can freely edit — none of them touch
+  // the URL/server on their own. applyFilters() (below) is the one and only
+  // place that fires a navigation, triggered explicitly by the Search button
+  // or Enter in the search box. This is a deliberate choice over debouncing
+  // search-as-you-type: with exactly one trigger point, there is never more
+  // than one filter navigation the admin actually asked for in flight, so
+  // the whole class of "an older keystroke's response lands after a newer
+  // one and overwrites it" race this page used to have cannot occur — there
+  // is nothing left to arrive out of order.
   const [statusFilter, setStatusFilter] = useState(initialStatusFilter ?? '')
   const [dateFrom,     setDateFrom]     = useState(initialDateFrom ?? '')
   const [dateTo,       setDateTo]       = useState(initialDateTo ?? '')
   const [search,       setSearch]       = useState(initialSearch ?? '')
   const [driverId,     setDriverId]     = useState(initialDriverId ?? '')
-  const debounceRef = useRef(null)
 
-  // Price-range filter — only shown/applied once toggled on, matching the
-  // requested "if active, show min/max + Apply" behaviour rather than always
-  // taking up filter-row space.
+  // Price-range filter — only shown once toggled on, matching the requested
+  // "if active, show min/max" behaviour rather than always taking up
+  // filter-row space. No longer has its own separate Apply click (that's now
+  // the page-level Search button, same as every other filter here).
   const [priceFilterActive, setPriceFilterActive] = useState(!!(initialPriceMin || initialPriceMax))
   const [priceMinInput, setPriceMinInput] = useState(initialPriceMin ?? '')
   const [priceMaxInput, setPriceMaxInput] = useState(initialPriceMax ?? '')
@@ -144,9 +153,14 @@ export default function AdminHistoryClient({
   // Next's Cache Components keep an already-visited page mounted in a hidden
   // Activity boundary, so navigating away and back re-runs the server component
   // (fresh, unfiltered props) WITHOUT remounting this client component —
-  // useState initialisers don't re-run, so the controls would keep showing a
-  // driver/date/search that the list is no longer actually filtered by.
-  // Re-sync every filter to whatever the URL says.
+  // useState initialisers don't re-run, so the drafts would keep showing
+  // whatever the admin last typed/picked even after the URL (and therefore
+  // the actually-applied filters) changed under them, e.g. via the browser's
+  // own back button. Re-sync every draft to whatever the URL says whenever
+  // these props change. Safe to do unconditionally (unlike the old debounced
+  // search, there is no in-flight draft-navigation this could clobber — a
+  // draft is local-only until Search is clicked, and clicking Search always
+  // sends the CURRENT draft values, not these props).
   useEffect(() => {
     setStatusFilter(initialStatusFilter ?? '')
     setDateFrom(initialDateFrom ?? '')
@@ -261,62 +275,69 @@ export default function AdminHistoryClient({
     startTransition(() => router.push(buildUrl(updates), { scroll: false }))
   }
 
-  function onStatusChange(next) {
-    setStatusFilter(next)
-    navigateTo({ status: next, page: 1 })
-  }
-
-  function onDateFrom(val) {
-    setDateFrom(val)
-    navigateTo({ from: val, page: 1 })
-  }
-
-  function onDateTo(val) {
-    setDateTo(val)
-    navigateTo({ to: val, page: 1 })
-  }
-
-  function onSearchChange(val) {
-    setSearch(val)
-    clearTimeout(debounceRef.current)
-    debounceRef.current = setTimeout(() => {
-      navigateTo({ search: val.trim(), page: 1 })
-    }, 400)
+  // The one place every draft actually gets sent to the server, as a single
+  // combined navigation — triggered by the Search button or Enter in the
+  // search box, never by editing a draft control itself. Always resets to
+  // page 1: changing what the admin is filtering by while sitting on, say,
+  // page 3 of the OLD results would otherwise land them on a page that may
+  // not exist (or exist but mean something different) under the new filters.
+  function applyFilters() {
+    if (priceMinInput.trim() !== '' && priceMaxInput.trim() !== '' &&
+        Number(priceMinInput) > Number(priceMaxInput)) {
+      toast?.warning?.('Invalid range', 'Minimum price cannot be greater than maximum.')
+      return
+    }
+    navigateTo({
+      status: statusFilter,
+      from: dateFrom,
+      to: dateTo,
+      search: search.trim(),
+      driverId,
+      priceMin: priceFilterActive ? priceMinInput.trim() : '',
+      priceMax: priceFilterActive ? priceMaxInput.trim() : '',
+      page: 1,
+    })
   }
 
   function onPageChange(p) {
     navigateTo({ page: p })
   }
 
-  function onDriverChange(next) {
-    setDriverId(next)
-    navigateTo({ driverId: next, page: 1 })
-  }
-
-  function applyPriceRange() {
-    const min = priceMinInput.trim()
-    const max = priceMaxInput.trim()
-    if (min !== '' && max !== '' && Number(min) > Number(max)) {
-      toast?.warning?.('Invalid range', 'Minimum price cannot be greater than maximum.')
-      return
-    }
-    navigateTo({ priceMin: min, priceMax: max, page: 1 })
-  }
-
   function clearPriceRange() {
     setPriceMinInput(''); setPriceMaxInput('')
     setPriceFilterActive(false)
-    navigateTo({ priceMin: '', priceMax: '', page: 1 })
   }
 
+  // Clears every draft AND applies immediately — unlike every other control
+  // here, "clear all" is itself an unambiguous, complete action with nothing
+  // left for the admin to review before committing, so there's no reason to
+  // make them click Search again right after.
   function clearAll() {
-    clearTimeout(debounceRef.current)
     setStatusFilter(''); setDateFrom(''); setDateTo(''); setSearch(''); setDriverId('')
     setPriceMinInput(''); setPriceMaxInput(''); setPriceFilterActive(false)
     navigateTo({ status: '', from: '', to: '', search: '', driverId: '', priceMin: '', priceMax: '', page: 1 })
   }
 
-  const hasActiveFilters = statusFilter || dateFrom || dateTo || search.trim() || driverId || initialPriceMin || initialPriceMax
+  // Deliberately based on the APPLIED filters (the initial* props, i.e. the
+  // URL) rather than the drafts above — this drives "Clear all"'s visibility
+  // and the empty-state message, both of which describe what's actually
+  // narrowing the list right now, not an edit still sitting unsent in a
+  // draft control.
+  const hasActiveFilters = !!(initialStatusFilter || initialDateFrom || initialDateTo ||
+    initialSearch || initialDriverId || initialPriceMin || initialPriceMax)
+
+  // True whenever a draft control has been changed since the last applied
+  // search — lets the Search button visually say "there's something to
+  // apply" instead of looking identical whether or not clicking it would
+  // actually do anything.
+  const hasUnappliedChanges =
+    statusFilter !== (initialStatusFilter ?? '') ||
+    dateFrom     !== (initialDateFrom ?? '') ||
+    dateTo       !== (initialDateTo ?? '') ||
+    search.trim() !== (initialSearch ?? '') ||
+    driverId     !== (initialDriverId ?? '') ||
+    (priceFilterActive ? priceMinInput.trim() : '') !== (initialPriceMin ?? '') ||
+    (priceFilterActive ? priceMaxInput.trim() : '') !== (initialPriceMax ?? '')
 
   return (
     <div className="space-y-6">
@@ -353,22 +374,24 @@ export default function AdminHistoryClient({
             <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: 'var(--fg-3)' }} />
             <input
               type="text"
-              placeholder="Search by name, email, address or job ID…"
+              placeholder="Search by name, email, address, job ID or account (GFD-####)…"
               value={search}
-              onChange={(e) => onSearchChange(e.target.value)}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && applyFilters()}
               className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-border bg-white text-sm focus:outline-none focus:ring-2 focus:border-transparent transition-all"
               style={{ '--tw-ring-color': 'var(--accent-glow)', color: 'var(--fg)' }}
             />
             {search && (
               <button className="absolute right-3.5 top-1/2 -translate-y-1/2 transition-opacity hover:opacity-70"
-                style={{ color: 'var(--fg-3)' }} onClick={() => onSearchChange('')}>
+                style={{ color: 'var(--fg-3)' }} onClick={() => setSearch('')}
+                title="Clear search text" aria-label="Clear search text">
                 <X size={14} />
               </button>
             )}
           </div>
           <Select
             value={statusFilter}
-            onChange={onStatusChange}
+            onChange={setStatusFilter}
             options={STATUS_FILTER_OPTIONS}
             placeholder="Filter by status"
           />
@@ -378,7 +401,7 @@ export default function AdminHistoryClient({
         <div className="grid md:grid-cols-[220px_1fr] gap-3 items-start">
           <Select
             value={driverId}
-            onChange={onDriverChange}
+            onChange={setDriverId}
             options={driverOptions}
             placeholder="Filter by driver"
             loading={loadingDrivers}
@@ -389,7 +412,7 @@ export default function AdminHistoryClient({
             <span className="text-xs font-medium shrink-0" style={{ color: 'var(--fg-3)' }}>Date:</span>
             <DatePicker
               value={dateFrom}
-              onChange={onDateFrom}
+              onChange={setDateFrom}
               placeholder="From"
               clearable
               className="flex-1 min-w-32"
@@ -397,7 +420,7 @@ export default function AdminHistoryClient({
             <span className="text-xs shrink-0" style={{ color: 'var(--fg-3)' }}>—</span>
             <DatePicker
               value={dateTo}
-              onChange={onDateTo}
+              onChange={setDateTo}
               placeholder="To"
               clearable
               className="flex-1 min-w-32"
@@ -405,7 +428,7 @@ export default function AdminHistoryClient({
           </div>
         </div>
 
-        {/* Row 3: price range toggle + inputs + apply */}
+        {/* Row 3: price range toggle + inputs */}
         <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
@@ -445,7 +468,7 @@ export default function AdminHistoryClient({
                 placeholder="Min"
                 value={priceMinInput}
                 onChange={(e) => setPriceMinInput(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && applyPriceRange()}
+                onKeyDown={(e) => e.key === 'Enter' && applyFilters()}
                 className="w-16 px-2 py-1 rounded-lg border-0 bg-transparent text-sm text-center focus:outline-none focus:ring-2 transition-all"
                 style={{ '--tw-ring-color': 'var(--accent-glow)', color: 'var(--fg)' }}
               />
@@ -457,27 +480,47 @@ export default function AdminHistoryClient({
                 placeholder="Max"
                 value={priceMaxInput}
                 onChange={(e) => setPriceMaxInput(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && applyPriceRange()}
+                onKeyDown={(e) => e.key === 'Enter' && applyFilters()}
                 className="w-16 px-2 py-1 rounded-lg border-0 bg-transparent text-sm text-center focus:outline-none focus:ring-2 transition-all"
                 style={{ '--tw-ring-color': 'var(--accent-glow)', color: 'var(--fg)' }}
               />
-              <button
-                onClick={applyPriceRange}
-                className="text-xs font-bold px-3 py-1.5 rounded-lg text-white transition-all active:scale-95 cursor-pointer shrink-0"
-                style={{ background: 'var(--accent)' }}
-              >
-                Apply
-              </button>
             </div>
           )}
 
           {hasActiveFilters && (
             <button onClick={clearAll}
-              className="ml-auto flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-lg shrink-0"
+              className="flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-lg shrink-0"
               style={{ color: 'var(--danger)', background: 'var(--danger-bg)' }}>
               <X size={11} /> Clear all
             </button>
           )}
+
+          {/* The one button that actually sends every draft above to the
+              server, as a single combined navigation — nothing in this
+              filter row triggers a request on its own. Highlighted (filled,
+              not outline) whenever a draft has changed since the last
+              applied search, so the admin can tell at a glance whether
+              there's anything left to apply. */}
+          <button
+            onClick={applyFilters}
+            disabled={isPending}
+            className="ml-auto flex items-center gap-1.5 text-xs font-bold px-4 py-2 rounded-xl transition-all active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
+            style={{
+              color: hasUnappliedChanges ? '#fff' : 'var(--fg-2)',
+              background: hasUnappliedChanges ? 'var(--accent)' : 'var(--surface-2)',
+              border: hasUnappliedChanges ? 'none' : '1px solid var(--border)',
+              boxShadow: hasUnappliedChanges ? '0 2px 8px var(--accent-glow)' : 'none',
+            }}
+          >
+            {isPending ? (
+              <svg className="animate-spin" width="13" height="13" viewBox="0 0 16 16" fill="none">
+                <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="2" strokeDasharray="25 10" />
+              </svg>
+            ) : (
+              <Search size={13} />
+            )}
+            Search
+          </button>
         </div>
       </div>
 

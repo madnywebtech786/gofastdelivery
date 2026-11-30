@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useMemo, useEffect } from 'react'
+import { useState, useMemo, useEffect, useRef } from 'react'
 import Link from 'next/link'
 import Badge from '@/components/ui/Badge'
 import { useToast } from '@/components/ui/Toast'
@@ -38,9 +38,27 @@ function formatTime(d) {
   return formatTimeShared(d, { fallback: '' })
 }
 
+function bookingsSignature(list) {
+  return list.map((b) => `${b._id}:${b.updatedAt}`).join('|')
+}
+
 export default function MyBookingsClient({ bookings: initial }) {
   const toast  = useToast()
   const [bookings, setBookings] = useState(initial)
+  // With cacheComponents enabled, Next.js keeps this page's component
+  // instance alive (hidden, not unmounted) while the customer is away
+  // editing a booking — useState only reads `initial` on first mount, so
+  // without this the list would keep showing pre-edit buzzCode/jobId/etc.
+  // for that row after the edit redirects back here. Re-sync whenever the
+  // server hands us a list that's actually different, compared by a cheap
+  // id+updatedAt signature rather than reference equality since `initial` is
+  // a fresh array every render regardless of whether anything changed.
+  const lastSyncedSignature = useRef(bookingsSignature(initial))
+  const incomingSignature = bookingsSignature(initial)
+  if (incomingSignature !== lastSyncedSignature.current) {
+    lastSyncedSignature.current = incomingSignature
+    setBookings(initial)
+  }
   const [loading, setLoading] = useState(false)
 
   // On mount, check if there's a newly created booking and fetch fresh data
