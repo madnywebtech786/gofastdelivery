@@ -87,13 +87,28 @@ const ALLOWED_IMAGE_TYPES = {
 // Driver-captured proof-of-pickup/delivery photos. Private, like signatures —
 // unlike marketing-images/, this bucket prefix has NO public bucket policy,
 // since these are photos of a customer's property/packages, not marketing
-// assets. The client converts the photo to WebP (with EXIF auto-rotation,
-// downscaled to a 1600px long edge) before upload — see convertPhotoToWebp
-// in src/lib/imageConversion.js — so the server never runs native
-// image-processing code (sharp/libvips proved unreliable to deploy as a
-// Vercel serverless native dependency). The server only validates that what
-// arrived is actually WebP under the size cap.
+// assets. The client converts the photo client-side (EXIF auto-rotation,
+// downscaled to a 1600px long edge) before upload — see
+// convertPhotoForUpload in src/lib/imageConversion.js — so the server never
+// runs native image-processing code (sharp/libvips proved unreliable to
+// deploy as a Vercel serverless native dependency). The server only
+// validates that what arrived is one of these two formats under the size
+// cap — it never converts.
 //
+// Exactly these two, not the broader marketing-image ALLOWED_IMAGE_TYPES map
+// above: WebP is what the client tries first, JPEG is the one fallback it
+// ever deliberately produces when a browser's canvas can't encode WebP (iOS
+// Safari/WebKit, confirmed — canvas.toBlob(..., 'image/webp', …) silently
+// returns a PNG there instead of failing, since the canvas spec only
+// mandates PNG export). Nothing in this pipeline has a legitimate reason to
+// ever send PNG or GIF, so accepting them here would just be a wider attack
+// surface for no real use case — narrower than the marketing-image map is
+// the correct scope for THIS endpoint, not an inconsistency with it.
+const ALLOWED_PHOTO_TYPES = {
+  'image/webp': 'webp',
+  'image/jpeg': 'jpg',
+}
+
 // 4MB, not 5MB: Vercel's serverless functions hard-cap the REQUEST BODY at
 // 4.5MB — a platform limit this app's code cannot raise. The old 5MB check
 // here sat ABOVE that ceiling, so anything 4.5-5MB was silently rejected by
@@ -101,22 +116,28 @@ const ALLOWED_IMAGE_TYPES = {
 // 4MB leaves a safety margin under 4.5MB so THIS check is the one that
 // fires for a genuinely oversized/corrupted upload, with a real error
 // message — not a mysterious platform-level failure. In normal use this
-// should never be reached: convertPhotoToWebp's 1600px downscale puts a
-// typical phone photo in the low hundreds of KB.
+// should never be reached: convertPhotoForUpload's 1600px downscale puts a
+// typical phone photo in the low hundreds of KB to low single-digit MB
+// (JPEG fallback runs a little larger than WebP at the same visual quality,
+// but still nowhere near this ceiling at 1600px).
 const MAX_PHOTO_BYTES = 4 * 1024 * 1024
 export const MAX_PHOTOS_PER_STOP = 3
 
 /**
  * Uploads one driver-captured photo (pickup or dropoff proof) to the private
- * S3 bucket. The photo must already be WebP — converted client-side before
- * this is called. Returns the object key only — never a URL, same convention
- * as uploadSignature. Key is namespaced by booking/stopType/driver so photos
+ * S3 bucket. The photo must already be WebP or JPEG — converted client-side
+ * before this is called, see ALLOWED_PHOTO_TYPES above for why those two and
+ * no others. Returns the object key only — never a URL, same convention as
+ * uploadSignature. Key is namespaced by booking/stopType/driver so photos
  * from the same booking's pickup and dropoff never collide, and multiple
- * photos for the same stop each get their own uuid.
+ * photos for the same stop each get their own uuid. Extension in the key
+ * follows the actual uploaded format, not hardcoded, since which one the
+ * client sends now varies per browser.
  */
 export async function uploadDeliveryPhoto(buffer, contentType, { driverId, bookingId, stopType }) {
-  if (contentType !== 'image/webp') {
-    throw new Error('Photo must be WebP')
+  const ext = ALLOWED_PHOTO_TYPES[contentType]
+  if (!ext) {
+    throw new Error(`Photo must be WebP or JPEG (got ${contentType})`)
   }
   if (stopType !== 'pickup' && stopType !== 'dropoff') {
     throw new Error('stopType must be "pickup" or "dropoff"')
@@ -125,13 +146,13 @@ export async function uploadDeliveryPhoto(buffer, contentType, { driverId, booki
     throw new Error('Photo size is invalid (must be non-empty and under 4MB)')
   }
 
-  const key = `delivery-photos/${bookingId}/${stopType}-${driverId}-${randomUUID()}.webp`
+  const key = `delivery-photos/${bookingId}/${stopType}-${driverId}-${randomUUID()}.${ext}`
 
   await getClient().send(new PutObjectCommand({
     Bucket: BUCKET,
     Key: key,
     Body: buffer,
-    ContentType: 'image/webp',
+    ContentType: contentType,
   }))
 
   return key

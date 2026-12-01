@@ -9,7 +9,7 @@ import VoiceGuide from '@/components/driver/VoiceGuide'
 import { useToast } from '@/components/ui/Toast'
 import { reverseGeocode, placesAutocomplete, placeDetails } from '@/lib/google-geocode'
 import { enqueue as enqueueAction, subscribeQueue } from '@/lib/offline-queue'
-import { convertPhotoToWebp } from '@/lib/imageConversion'
+import { convertPhotoForUpload } from '@/lib/imageConversion'
 import { formatTime as formatTimeShared } from '@/lib/dateFormat'
 import { Search, X, MapPin, Navigation, ArrowLeft, Camera } from 'lucide-react'
 import OnlineIndicator from '@/components/ui/OnlineIndicator'
@@ -771,7 +771,7 @@ export default function DriverRoutePage() {
   // No raw-file size check here (there used to be one, rejecting anything
   // over 5MB straight off the camera) — that checked the file BEFORE
   // conversion, which is the wrong number: a phone camera photo is commonly
-  // 8-15MB at full resolution, but convertPhotoToWebp (called later, in
+  // 8-15MB at full resolution, but convertPhotoForUpload (called later, in
   // handleStopComplete) downscales to a 1600px long edge before encoding, so
   // the actual uploaded size ends up in the low hundreds of KB regardless of
   // how large the original was. The old check was rejecting perfectly fine
@@ -859,12 +859,17 @@ export default function DriverRoutePage() {
       if (stopPhotos.length > 0 && stop.bookingId) {
         for (const photo of stopPhotos) {
           try {
-            // Convert to WebP in-browser before upload — the server only
-            // accepts image/webp (see uploadDeliveryPhoto in lib/s3.js) so it
-            // never needs native image-processing code at runtime.
-            let webpBlob
+            // Convert in-browser before upload — the server only accepts
+            // image/webp or image/jpeg (see uploadDeliveryPhoto in lib/s3.js)
+            // so it never needs native image-processing code at runtime.
+            // convertPhotoForUpload tries WebP first and falls back to JPEG
+            // itself when the browser's canvas can't actually encode WebP
+            // (confirmed iOS Safari/WebKit behaviour — it silently returns a
+            // PNG instead of failing, so this never trusted a blob existing
+            // as proof of format; see that function's own comment).
+            let converted
             try {
-              webpBlob = await convertPhotoToWebp(photo.file)
+              converted = await convertPhotoForUpload(photo.file)
             } catch (conversionErr) {
               for (const key of photoKeys) {
                 fetch(`/api/drivers/${driverId}/photos`, {
@@ -876,8 +881,10 @@ export default function DriverRoutePage() {
               toast?.error?.('Could not process photo', conversionErr?.message ?? 'Try again.')
               return
             }
+            const { blob: photoBlob, contentType } = converted
+            const filename = contentType === 'image/jpeg' ? 'photo.jpg' : 'photo.webp'
             const formData = new FormData()
-            formData.append('file', webpBlob, 'photo.webp')
+            formData.append('file', photoBlob, filename)
             formData.append('bookingId', String(stop.bookingId))
             formData.append('stopType', stop.stopType)
             const photoRes = await fetch(`/api/drivers/${driverId}/photos`, { method: 'POST', body: formData })
