@@ -28,38 +28,48 @@ const EXPORT_QUALITY = 0.82
 // under 1600px on its long edge passes through completely untouched.
 const MAX_DIMENSION = 1600
 
+// Tried in this order. WebP first (smallest at equal quality), then JPEG
+// (smallest of the two universally-supported formats for photographic
+// content), then PNG last — PNG is the one format the canvas spec actually
+// GUARANTEES every implementation can produce, so it is the backstop that
+// can never itself fail, not a fallback that might also be ignored. Every
+// step is verified against the blob's OWN `.type` (see below) rather than
+// assumed, which is what the first two cascade levels exist to catch.
+const EXPORT_FORMATS = ['image/webp', 'image/jpeg', 'image/png']
+
 /**
  * Converts an image File to a Blob ready for upload, auto-rotating from EXIF
  * orientation first (createImageBitmap's imageOrientation: 'from-image' —
  * supported by all current mobile/desktop browsers this app targets —
- * decodes the photo already right-side-up, since neither WebP nor JPEG
- * encoding here carries orientation metadata forward the way the original
- * file's EXIF tag did) and downscaling to fit within MAX_DIMENSION on the
- * long edge if it's larger (see doc comment above) — the full frame is
- * preserved either way, this never crops.
+ * decodes the photo already right-side-up, since none of these encodings
+ * carry orientation metadata forward the way the original file's EXIF tag
+ * did) and downscaling to fit within MAX_DIMENSION on the long edge if it's
+ * larger (see doc comment above) — the full frame is preserved either way,
+ * this never crops.
  *
- * Tries WebP first, since it's smaller than JPEG at the same visual quality.
- * iOS Safari/WebKit (including in-app browsers like WhatsApp's, which share
- * the same engine — confirmed current through iOS 26 via caniuse) has never
- * implemented WebP canvas ENCODING: canvas.toBlob(..., 'image/webp', …)
- * there silently returns a PNG blob instead of failing, because the canvas
- * spec only mandates PNG export and treats every other format as optional —
- * so a blob existing is not proof the requested format was honoured. Checked
- * here via the returned blob's own `.type`, not a browser/UA sniff, since
- * that's the one thing that can't lie about what actually got encoded. When
- * WebP wasn't honoured, re-encodes the same already-decoded+resized canvas as
- * JPEG instead — universally supported (JPEG and PNG are the only two
- * formats every canvas implementation is required to support) and, unlike a
- * PNG fallback, still small for photographic content, so it stays well
- * within the server's size cap the same way WebP does.
+ * Walks EXPORT_FORMATS in order and accepts the first one the browser
+ * actually honours, verified against the blob's OWN `.type` — never assumed
+ * from which type was requested or whether a blob merely came back non-null.
+ * This isn't optional defensiveness: canvas.toBlob returning a non-null blob
+ * is NOT proof the requested format was produced. The canvas spec mandates
+ * PNG export and treats every other format as strictly optional, so a
+ * browser is fully spec-compliant if it silently substitutes PNG for ANY
+ * requested type it doesn't support — confirmed in practice for iOS Safari/
+ * WebKit's WebP encoding (including in-app browsers like WhatsApp's, which
+ * share the same engine) via caniuse, current through iOS 26. A real device
+ * was also seen substituting PNG for a requested JPEG, so this cannot stop
+ * at "try WebP, then assume JPEG must work" — every requested format must be
+ * individually verified, all the way down to PNG, which is why PNG is at
+ * the end of EXPORT_FORMATS rather than treated as a failure case: once
+ * every optional format has been tried, PNG is simply correct next, not
+ * a sign something went wrong.
  *
  * Returns { blob, contentType } — contentType is the blob's OWN verified
  * type, never assumed, so callers always know exactly what they're
- * uploading. Throws if the browser can't produce either format (canvas.
- * toBlob returning null is only actually documented for extremely old
- * browsers) — callers must treat that as a hard failure, not silently fall
- * back to uploading the original file, since the server only accepts the
- * formats this function can actually verify it produced.
+ * uploading and the server's allowlist (uploadDeliveryPhoto in lib/s3.js)
+ * must accept everything in EXPORT_FORMATS. Throws only if canvas.toBlob
+ * returns null for literally every format in the list, which the spec
+ * only actually permits for PNG on a zero-size canvas — not expected here.
  */
 export async function convertPhotoForUpload(file) {
   const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
@@ -77,9 +87,13 @@ export async function convertPhotoForUpload(file) {
 
     const toBlob = (type) => new Promise((resolve) => canvas.toBlob(resolve, type, EXPORT_QUALITY))
 
-    let blob = await toBlob('image/webp')
-    if (!blob || blob.type !== 'image/webp') {
-      blob = await toBlob('image/jpeg')
+    let blob = null
+    for (const requested of EXPORT_FORMATS) {
+      const candidate = await toBlob(requested)
+      if (candidate && candidate.type === requested) {
+        blob = candidate
+        break
+      }
     }
     if (!blob) {
       throw new Error('This browser could not process the photo. Please update your browser and try again.')

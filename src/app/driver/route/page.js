@@ -859,14 +859,15 @@ export default function DriverRoutePage() {
       if (stopPhotos.length > 0 && stop.bookingId) {
         for (const photo of stopPhotos) {
           try {
-            // Convert in-browser before upload — the server only accepts
-            // image/webp or image/jpeg (see uploadDeliveryPhoto in lib/s3.js)
-            // so it never needs native image-processing code at runtime.
-            // convertPhotoForUpload tries WebP first and falls back to JPEG
-            // itself when the browser's canvas can't actually encode WebP
-            // (confirmed iOS Safari/WebKit behaviour — it silently returns a
-            // PNG instead of failing, so this never trusted a blob existing
-            // as proof of format; see that function's own comment).
+            // Convert in-browser before upload — the server accepts
+            // image/webp, image/jpeg, or image/png (see uploadDeliveryPhoto
+            // in lib/s3.js) so it never needs native image-processing code
+            // at runtime. convertPhotoForUpload tries all three in that
+            // order and verifies which one the browser's canvas actually
+            // honoured — a browser can legally substitute PNG for ANY
+            // requested format it doesn't support, confirmed in practice for
+            // both WebP (iOS Safari/WebKit) and JPEG (a real device seen
+            // doing this too) — see that function's own comment.
             let converted
             try {
               converted = await convertPhotoForUpload(photo.file)
@@ -882,7 +883,12 @@ export default function DriverRoutePage() {
               return
             }
             const { blob: photoBlob, contentType } = converted
-            const filename = contentType === 'image/jpeg' ? 'photo.jpg' : 'photo.webp'
+            // Must cover every format convertPhotoForUpload can return —
+            // kept here rather than imported, since the filename is a purely
+            // cosmetic label for this one FormData entry (the server derives
+            // its own S3 key extension from contentType, not this string).
+            const PHOTO_FILENAMES = { 'image/webp': 'photo.webp', 'image/jpeg': 'photo.jpg', 'image/png': 'photo.png' }
+            const filename = PHOTO_FILENAMES[contentType] ?? 'photo'
             const formData = new FormData()
             formData.append('file', photoBlob, filename)
             formData.append('bookingId', String(stop.bookingId))

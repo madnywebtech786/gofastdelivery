@@ -92,21 +92,23 @@ const ALLOWED_IMAGE_TYPES = {
 // convertPhotoForUpload in src/lib/imageConversion.js — so the server never
 // runs native image-processing code (sharp/libvips proved unreliable to
 // deploy as a Vercel serverless native dependency). The server only
-// validates that what arrived is one of these two formats under the size
-// cap — it never converts.
+// validates that what arrived is one of these formats under the size cap —
+// it never converts.
 //
-// Exactly these two, not the broader marketing-image ALLOWED_IMAGE_TYPES map
-// above: WebP is what the client tries first, JPEG is the one fallback it
-// ever deliberately produces when a browser's canvas can't encode WebP (iOS
-// Safari/WebKit, confirmed — canvas.toBlob(..., 'image/webp', …) silently
-// returns a PNG there instead of failing, since the canvas spec only
-// mandates PNG export). Nothing in this pipeline has a legitimate reason to
-// ever send PNG or GIF, so accepting them here would just be a wider attack
-// surface for no real use case — narrower than the marketing-image map is
-// the correct scope for THIS endpoint, not an inconsistency with it.
+// Must stay in sync with EXPORT_FORMATS in convertPhotoForUpload — that
+// function walks WebP, then JPEG, then PNG, verifying the browser's canvas
+// actually produced each one it requested (a browser can legally and does in
+// practice silently substitute PNG for ANY requested type it doesn't
+// support, confirmed for both WebP and, on at least one real device, JPEG —
+// see that function's own comment for why PNG is therefore included as a
+// genuine accepted outcome here, not a bug). GIF is the one entry from the
+// broader marketing-image ALLOWED_IMAGE_TYPES map above deliberately left
+// out: nothing in this client-side pipeline can ever produce it, so
+// accepting it here would only be a wider attack surface with no real use.
 const ALLOWED_PHOTO_TYPES = {
   'image/webp': 'webp',
   'image/jpeg': 'jpg',
+  'image/png': 'png',
 }
 
 // 4MB, not 5MB: Vercel's serverless functions hard-cap the REQUEST BODY at
@@ -116,28 +118,29 @@ const ALLOWED_PHOTO_TYPES = {
 // 4MB leaves a safety margin under 4.5MB so THIS check is the one that
 // fires for a genuinely oversized/corrupted upload, with a real error
 // message — not a mysterious platform-level failure. In normal use this
-// should never be reached: convertPhotoForUpload's 1600px downscale puts a
-// typical phone photo in the low hundreds of KB to low single-digit MB
-// (JPEG fallback runs a little larger than WebP at the same visual quality,
-// but still nowhere near this ceiling at 1600px).
+// should rarely be reached: convertPhotoForUpload's 1600px downscale puts a
+// typical phone photo in the low hundreds of KB (WebP/JPEG) to a few MB
+// (PNG, lossless and not built for photographic content, so the same photo
+// can land several times larger than the WebP/JPEG equivalent — only
+// relevant on the rare browser that can't honour either lossy format).
 const MAX_PHOTO_BYTES = 4 * 1024 * 1024
 export const MAX_PHOTOS_PER_STOP = 3
 
 /**
  * Uploads one driver-captured photo (pickup or dropoff proof) to the private
- * S3 bucket. The photo must already be WebP or JPEG — converted client-side
- * before this is called, see ALLOWED_PHOTO_TYPES above for why those two and
- * no others. Returns the object key only — never a URL, same convention as
- * uploadSignature. Key is namespaced by booking/stopType/driver so photos
- * from the same booking's pickup and dropoff never collide, and multiple
- * photos for the same stop each get their own uuid. Extension in the key
- * follows the actual uploaded format, not hardcoded, since which one the
- * client sends now varies per browser.
+ * S3 bucket. The photo must already be WebP, JPEG, or PNG — converted
+ * client-side before this is called, see ALLOWED_PHOTO_TYPES above for why
+ * exactly these three. Returns the object key only — never a URL, same
+ * convention as uploadSignature. Key is namespaced by booking/stopType/driver
+ * so photos from the same booking's pickup and dropoff never collide, and
+ * multiple photos for the same stop each get their own uuid. Extension in
+ * the key follows the actual uploaded format, not hardcoded, since which one
+ * the client sends now varies per browser.
  */
 export async function uploadDeliveryPhoto(buffer, contentType, { driverId, bookingId, stopType }) {
   const ext = ALLOWED_PHOTO_TYPES[contentType]
   if (!ext) {
-    throw new Error(`Photo must be WebP or JPEG (got ${contentType})`)
+    throw new Error(`Photo must be WebP, JPEG, or PNG (got ${contentType})`)
   }
   if (stopType !== 'pickup' && stopType !== 'dropoff') {
     throw new Error('stopType must be "pickup" or "dropoff"')
