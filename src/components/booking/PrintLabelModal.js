@@ -20,6 +20,12 @@ export default function PrintLabelModal({
 }) {
   const toast = useToast()
 
+  // Multi-package bookings print one numbered label per package in the same
+  // job — surfaced here so the customer isn't surprised by N pages/labels
+  // coming out instead of the one they'd expect.
+  const packageCount = booking?.packageDetails?.packages?.length ?? 0
+  const isMultiPackage = packageCount > 1
+
   function print(mode) {
     if (!triggerLabelPrint(booking, mode)) {
       toast.error(
@@ -48,6 +54,13 @@ export default function PrintLabelModal({
         </div>
 
         <p className="text-sm" style={{ color: 'var(--fg-2)' }}>{subtitle}</p>
+
+        {isMultiPackage && (
+          <p className="text-xs" style={{ color: 'var(--fg-3)' }}>
+            This booking has {packageCount} packages — {packageCount} numbered labels will print
+            together, one per package.
+          </p>
+        )}
 
         <div className="space-y-2">
           <Button variant="primary" className="w-full" icon={<Printer size={15} />} onClick={() => print('label')}>

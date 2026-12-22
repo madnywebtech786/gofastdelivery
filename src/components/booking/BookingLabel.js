@@ -45,6 +45,18 @@ function findStop(booking, type) {
   return (booking?.stops ?? []).find((s) => s.type === type) ?? null
 }
 
+/**
+ * The multi-package shape stores one DB object; a label print job is one page
+ * per entry in packageDetails.packages[]. The legacy single-package shape
+ * ({kind, weightLbs}, no packages[]) always prints exactly one page, same as
+ * before this feature existed — this helper is the one place that decides
+ * page count, so BookingLabel and triggerLabelPrint can't disagree on it.
+ */
+function getLabelPackages(booking) {
+  const packages = booking?.packageDetails?.packages
+  return Array.isArray(packages) && packages.length > 0 ? packages : null
+}
+
 const S = {
   // Two columns: logo on the left, contact details stacked on the right.
   // space-between pushes them to opposite edges so the contact block reads as
@@ -110,11 +122,13 @@ const S = {
     flexDirection: 'column',
     justifyContent: 'center',
     overflow: 'hidden',
-    // No border-bottom: the footer below draws its own border-top, and when
-    // there are no notes this zone sits directly above it — two adjacent 1px
-    // rules print as one thick, slightly uneven line.
+    // No border-bottom: the footer below draws its own border-top, and on a
+    // single-package booking (no packageZone) this zone sits directly above
+    // it — two adjacent 1px rules print as one thick, slightly uneven line.
   },
-  notesZone: {
+  // Only rendered for a multi-package booking's numbered pages — notes now
+  // print inside their own From/Deliver-to zone instead (see partyNote).
+  packageZone: {
     flex: '0.7 1 auto',
     minHeight: 0,
     padding: '0.09in 0.18in',
@@ -173,17 +187,39 @@ const S = {
     overflow: 'hidden',
     textOverflow: 'ellipsis',
   },
-  notesText: {
-    fontSize: '12pt',
-    lineHeight: 1.32,
+  // A stop's own note, printed inside its From/Deliver-to zone (not pooled
+  // with the other stop's note) so it's unambiguous which leg it belongs to.
+  // Smaller and muted relative to partyAddress — it's supplementary context,
+  // not part of the address itself. No line-clamp: the textarea that writes
+  // this already caps it at NOTES_MAX_CHARS (BookingForm.js), so there is
+  // nothing further to truncate here — it just wraps. The root label frame's
+  // own overflow:hidden is still the final safety net against spilling a
+  // second page, same as every other field on this label.
+  partyNote: {
+    fontSize: '10.5pt',
+    fontWeight: 500,
+    lineHeight: 1.3,
+    color: INK_MUTED,
+    marginTop: '0.04in',
+  },
+  partyNoteLabel: {
+    fontWeight: 700,
     color: INK,
-    display: '-webkit-box',
-    // 4 lines, not 3: at 12pt this block fits ~43 chars per line, so the
-    // form's 150-char cap (NOTES_MAX_CHARS in BookingForm.js) needs ~3.5
-    // lines. Three would clip a note the form had already accepted.
-    WebkitLineClamp: 4,
-    WebkitBoxOrient: 'vertical',
+  },
+  // Printed only when a booking has more than one package, in packageZone —
+  // absent entirely for a single-package label, which keeps its layout
+  // byte-for-byte unchanged.
+  packageLine: {
+    fontSize: '12pt',
+    fontWeight: 700,
+    color: INK,
+    whiteSpace: 'nowrap',
     overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
+  packageLineMuted: {
+    fontWeight: 500,
+    color: INK_MUTED,
   },
 
   footer: {
@@ -211,22 +247,28 @@ const S = {
  * renders into a detached print window that has no stylesheet of its own, so
  * Tailwind classes would not apply (same reason InvoicePDF.js is inline-styled).
  */
-export default function BookingLabel({ booking, mode = 'label', logoSrc = '/images/logo.png' }) {
+export default function BookingLabel({
+  booking,
+  mode = 'label',
+  logoSrc = '/images/logo.png',
+  // packageIndex: 1-based position of the package THIS page is for.
+  // packageCount: total packages in the booking.
+  // Both are omitted (undefined) for a single-package booking, which keeps
+  // every prop and render path below byte-for-byte unchanged from before
+  // this feature existed. triggerLabelPrint always passes both together.
+  packageIndex,
+  packageCount,
+}) {
   if (!booking) return null
 
   const pickup  = findStop(booking, 'pickup')
   const dropoff = findStop(booking, 'dropoff')
 
-  // The notes the CUSTOMER typed while booking — stops[].notes. Deliberately
-  // not stops[].driverNote, which a driver adds mid-route; that never belongs
-  // on a label printed before the package is even picked up. The booking form
-  // only collects a note on the pickup stop today, but the guest API and
-  // admin edits can set one on either stop, so both are printed rather than
-  // assumed — unprefixed, since from the customer's side these are simply
-  // "the notes I wrote when I booked". Length is capped at the source — the
-  // booking form's textarea maxLength (NOTES_MAX_CHARS in BookingForm.js) is
-  // sized so a note always fits this block, so nothing is truncated here.
-  const notes = [pickup?.notes, dropoff?.notes].filter(Boolean)
+  // Only render package content once there's more than one — a one-package
+  // booking has nothing to disambiguate and should look exactly as it always
+  // has. `pkg` is this page's own entry, looked up by the 1-based index.
+  const showPackage = packageCount > 1 && packageIndex >= 1
+  const pkg = showPackage ? getLabelPackages(booking)?.[packageIndex - 1] : null
 
   const bookedOn = formatDateLong(booking.createdAt, { fallback: '' })
 
@@ -268,6 +310,14 @@ export default function BookingLabel({ booking, mode = 'label', logoSrc = '/imag
             <div style={S.partyName}>{pickup?.contactName || '—'}</div>
             <div style={S.partyAddress}>{pickup?.address || '—'}</div>
             {pickup?.buzzCode && <div style={S.partyBuzzCode}>Unit/Buzz: {pickup.buzzCode}</div>}
+            {/* The CUSTOMER'S own note for this leg — stops[].notes, never
+                stops[].driverNote (a driver adds that mid-route; it never
+                belongs on a label printed before pickup). Printed inside its
+                own stop's zone, not pooled with the other stop's note, so
+                it's unambiguous which leg it's about. */}
+            {pickup?.notes && (
+              <div style={S.partyNote}><span style={S.partyNoteLabel}>Note: </span>{pickup.notes}</div>
+            )}
           </div>
         </div>
 
@@ -277,20 +327,22 @@ export default function BookingLabel({ booking, mode = 'label', logoSrc = '/imag
             <div style={S.partyName}>{dropoff?.contactName || '—'}</div>
             <div style={S.partyAddress}>{dropoff?.address || '—'}</div>
             {dropoff?.buzzCode && <div style={S.partyBuzzCode}>Unit/Buzz: {dropoff.buzzCode}</div>}
+            {dropoff?.notes && (
+              <div style={S.partyNote}><span style={S.partyNoteLabel}>Note: </span>{dropoff.notes}</div>
+            )}
           </div>
         </div>
 
-        {notes.length > 0 && (
-          <div style={S.notesZone}>
+        {showPackage && (
+          <div style={S.packageZone}>
             <div>
-              <div style={S.zoneLabel}>Notes</div>
-              <div style={S.notesText}>
-                {notes.map((text, i) => (
-                  // Index keys are safe here: this is static print output,
-                  // never reordered and holding no state.
-                  <div key={i} style={i === 0 ? undefined : { marginTop: '0.02in' }}>{text}</div>
-                ))}
-              </div>
+              <div style={S.zoneLabel}>Package {packageIndex} of {packageCount}</div>
+              {pkg && (
+                <div style={S.packageLine}>
+                  {pkg.kind || 'Package'}
+                  {pkg.weightLbs > 0 && <span style={S.packageLineMuted}> · {pkg.weightLbs} lbs</span>}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -346,6 +398,12 @@ export function triggerLabelPrint(booking, mode = 'label') {
     ? '@page { size: auto; margin: 0.4in; }'
     : `@page { size: ${LABEL_W} ${LABEL_H}; margin: 0; }`
 
+  // One booking == one or more packages == one or more pages in this SAME
+  // print job (one popup, one dialog). A legacy/single-package booking has
+  // no packages[] and prints exactly one page, same as before this existed.
+  const packages = getLabelPackages(booking)
+  const pageCount = packages?.length || 1
+
   win.document.title = filename
   win.document.head.innerHTML = `
     <meta charset="utf-8">
@@ -355,6 +413,10 @@ export function triggerLabelPrint(booking, mode = 'label') {
       body { background: #fff; }
       ${page}
       @media print { body { margin: 0; } }
+      /* Each .label-page is forced onto its own sheet except the last —
+         a trailing forced break would print a blank extra page. */
+      .label-page { page-break-after: always; break-after: page; }
+      .label-page:last-child { page-break-after: auto; break-after: auto; }
     </style>
   `
 
@@ -362,22 +424,31 @@ export function triggerLabelPrint(booking, mode = 'label') {
   // cache — the dynamic import just keeps them out of this module's own
   // server-evaluated import graph (same approach as InvoicePDF.js).
   Promise.all([import('react-dom/client'), import('react')])
-    .then(([{ createRoot }, { createElement }]) => {
+    .then(([{ createRoot }, { createElement, Fragment }]) => {
       if (win.closed) return
 
       const mountPoint = win.document.createElement('div')
       win.document.body.appendChild(mountPoint)
-      createRoot(mountPoint).render(
-        createElement(BookingLabel, {
-          booking,
-          mode,
-          // Absolute: the print window's own URL is about:blank, so a relative
-          // src has no reliable base to resolve against.
-          logoSrc: `${window.location.origin}/images/logo.png`,
-        }),
+
+      const logoSrc = `${window.location.origin}/images/logo.png`
+      const pages = Array.from({ length: pageCount }, (_, i) =>
+        createElement(
+          'div',
+          { key: i, className: 'label-page' },
+          createElement(BookingLabel, {
+            booking,
+            mode,
+            // Absolute: the print window's own URL is about:blank, so a
+            // relative src has no reliable base to resolve against.
+            logoSrc,
+            ...(pageCount > 1 ? { packageIndex: i + 1, packageCount: pageCount } : {}),
+          }),
+        ),
       )
 
-      // Let React paint, then wait for the logo so it can't print blank.
+      createRoot(mountPoint).render(createElement(Fragment, null, ...pages))
+
+      // Let React paint, then wait for the logo(s) so it can't print blank.
       setTimeout(() => printWhenReady(win), 300)
     })
     .catch(() => { if (!win.closed) win.close() })
